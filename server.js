@@ -11,7 +11,11 @@ ffmpeg.setFfmpegPath(ffmpegPath);
 const app = express();
 app.use(cors());
 
-const upload = multer({ dest: '/tmp/uploads/' });
+const outDir = '/tmp/merged';
+if (!fs.existsSync(outDir)) fs.mkdirSync(outDir, { recursive: true });
+app.use('/files', express.static(outDir));
+
+const upload = multer({ dest: '/tmp/uploads/', limits: { fileSize: 100 * 1024 * 1024 } });
 
 app.get('/', (req, res) => {
   res.send('ExamMaster Video + Audio Merger Server is Running!');
@@ -19,12 +23,13 @@ app.get('/', (req, res) => {
 
 app.post('/merge', upload.fields([{ name: 'video', maxCount: 1 }, { name: 'audio', maxCount: 1 }]), (req, res) => {
   if (!req.files || !req.files.video || !req.files.audio) {
-    return res.status(400).json({ error: 'Video and Audio files are both required.' });
+    return res.status(400).json({ error: 'Video and Audio files are required.' });
   }
 
   const videoPath = req.files.video[0].path;
   const audioPath = req.files.audio[0].path;
-  const outputPath = path.join('/tmp', `merged_${Date.now()}.mp4`);
+  const fileName = `ExamMaster_Lecture_${Date.now()}.mp4`;
+  const outputPath = path.join(outDir, fileName);
 
   ffmpeg()
     .input(videoPath)
@@ -35,21 +40,22 @@ app.post('/merge', upload.fields([{ name: 'video', maxCount: 1 }, { name: 'audio
       '-pix_fmt yuv420p',
       '-c:a aac',
       '-b:a 128k',
+      '-movflags +faststart',
       '-shortest'
     ])
     .save(outputPath)
     .on('end', () => {
-      res.download(outputPath, 'ExamMaster_SmartBoard_Lecture.mp4', (err) => {
-        fs.unlink(videoPath, () => {});
-        fs.unlink(audioPath, () => {});
-        fs.unlink(outputPath, () => {});
-      });
+      fs.unlink(videoPath, () => {});
+      fs.unlink(audioPath, () => {});
+      setTimeout(() => fs.unlink(outputPath, () => {}), 10 * 60 * 1000);
+      const fileUrl = `${req.protocol}://${req.get('host')}/files/${fileName}`;
+      res.json({ success: true, downloadUrl: fileUrl });
     })
     .on('error', (err) => {
       console.error('FFmpeg error:', err);
       fs.unlink(videoPath, () => {});
       fs.unlink(audioPath, () => {});
-      res.status(500).json({ error: 'Failed to merge video and audio' });
+      res.status(500).json({ error: err.message });
     });
 });
 
