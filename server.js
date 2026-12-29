@@ -1,63 +1,40 @@
 const express = require('express');
 const cors = require('cors');
-const multer = require('multer');
-const ffmpeg = require('fluent-ffmpeg');
-const ffmpegPath = require('ffmpeg-static');
 const fs = require('fs');
 const path = require('path');
 
-ffmpeg.setFfmpegPath(ffmpegPath);
-
 const app = express();
 app.use(cors());
+app.use(express.json({ limit: '50mb' }));
 
-const outDir = '/tmp/merged';
-if (!fs.existsSync(outDir)) fs.mkdirSync(outDir, { recursive: true });
-app.use('/files', express.static(outDir));
-
-const upload = multer({ dest: '/tmp/uploads/', limits: { fileSize: 100 * 1024 * 1024 } });
+const pdfDir = '/tmp/pdfs';
+if (!fs.existsSync(pdfDir)) fs.mkdirSync(pdfDir, { recursive: true });
 
 app.get('/', (req, res) => {
-  res.send('ExamMaster Video + Audio Merger Server is Running!');
+  res.send('ExamMaster Direct PDF Server is Running!');
 });
 
-app.post('/merge', upload.fields([{ name: 'video', maxCount: 1 }, { name: 'audio', maxCount: 1 }]), (req, res) => {
-  if (!req.files || !req.files.video || !req.files.audio) {
-    return res.status(400).json({ error: 'Video and Audio files are required.' });
-  }
+app.post('/store-pdf', (req, res) => {
+  const { base64, filename } = req.body;
+  if (!base64) return res.status(400).json({ error: 'Missing PDF data' });
+  const cleanName = (filename || `ExamMaster_${Date.now()}.pdf`).replace(/[^a-zA-Z0-9._-]/g, '_');
+  const id = `${Date.now()}_${cleanName}`;
+  const filePath = path.join(pdfDir, id);
+  const pureBase64 = base64.replace(/^data:application\/pdf;base64,/, '');
+  fs.writeFileSync(filePath, Buffer.from(pureBase64, 'base64'));
+  setTimeout(() => fs.unlink(filePath, () => {}), 15 * 60 * 1000);
+  const downloadUrl = `https://${req.get('host')}/download-pdf/${id}`;
+  res.json({ success: true, downloadUrl });
+});
 
-  const videoPath = req.files.video[0].path;
-  const audioPath = req.files.audio[0].path;
-  const fileName = `ExamMaster_Lecture_${Date.now()}.mp4`;
-  const outputPath = path.join(outDir, fileName);
-
-  ffmpeg()
-    .input(videoPath)
-    .input(audioPath)
-    .outputOptions([
-      '-c:v libx264',
-      '-preset ultrafast',
-      '-pix_fmt yuv420p',
-      '-c:a aac',
-      '-b:a 128k',
-      '-movflags +faststart',
-      '-shortest'
-    ])
-    .save(outputPath)
-    .on('end', () => {
-      fs.unlink(videoPath, () => {});
-      fs.unlink(audioPath, () => {});
-      setTimeout(() => fs.unlink(outputPath, () => {}), 10 * 60 * 1000);
-      const fileUrl = `${req.protocol}://${req.get('host')}/files/${fileName}`;
-      res.json({ success: true, downloadUrl: fileUrl });
-    })
-    .on('error', (err) => {
-      console.error('FFmpeg error:', err);
-      fs.unlink(videoPath, () => {});
-      fs.unlink(audioPath, () => {});
-      res.status(500).json({ error: err.message });
-    });
+app.get('/download-pdf/:id', (req, res) => {
+  const filePath = path.join(pdfDir, req.params.id);
+  if (!fs.existsSync(filePath)) return res.status(404).send('Expired');
+  const cleanDownloadName = req.params.id.replace(/^\d+_/, '');
+  res.setHeader('Content-Type', 'application/pdf');
+  res.setHeader('Content-Disposition', `attachment; filename="${cleanDownloadName}"`);
+  res.sendFile(filePath);
 });
 
 const PORT = process.env.PORT || 3000;
-app.listen(PORT, () => console.log(`Server running on port ${PORT}`));
+app.listen(PORT, () => console.log(`PDF Server running on port ${PORT}`));
